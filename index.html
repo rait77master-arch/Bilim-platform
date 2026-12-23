@@ -158,7 +158,7 @@
                         <label class="block text-[11px] font-bold tracking-widest text-yellow-700 mb-1.5">ҚҰПИЯСӨЗ</label>
                         <div class="relative">
                             <input id="reg-pass" type="password" required autocomplete="new-password"
-                                   class="field pr-12" placeholder="Кемінде 4 таңба">
+                                   class="field pr-12" placeholder="Кемінде 6 таңба">
                             <button type="button" onclick="togglePass('reg-pass', this)"
                                     class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 text-yellow-600">
                                 <i class="fa-solid fa-eye"></i>
@@ -785,6 +785,7 @@
 
         function buildQuizPage() {
             document.getElementById('quiz-detail').innerHTML = `
+                <div id="quiz-progress" class="text-sm font-bold text-yellow-800 mb-3">0 / ${currentTest.questions.length} жауап</div>
                 <div id="quiz-list">${quizHTML(currentTest)}</div>
                 <button id="check-btn" onclick="checkAnswers()"
                         class="w-full py-4 bg-yellow-400 text-yellow-950 font-extrabold rounded-2xl shadow-md shadow-yellow-200">
@@ -800,6 +801,9 @@
         function selectOption(qi, oi) {
             if (submitted) return
             answers[qi] = oi
+            const done = answers.filter(a => a >= 0).length
+            const progress = document.getElementById('quiz-progress')
+            if (progress) progress.textContent = done + ' / ' + answers.length + ' жауап'
             currentTest.questions[qi].options.forEach((_, i) => {
                 const el = document.getElementById(`opt-${qi}-${i}`)
                 if (i === oi) el.className = OPT_BASE + ' bg-yellow-200 border-yellow-500 font-semibold'
@@ -1016,12 +1020,12 @@ const deep = v => Array.isArray(v) ? v.map(deep) : v && typeof v === 'object' ? 
 const fail = error => { if (error) showToast('❌ ' + error.message); return !!error }
 
 async function loadMaterials() {
-    const m = await db.from('materials').select('*').order('created_at', { ascending: false })
+    const m = await db.rpc('list_materials')
     const r = await db.from('material_results').select('*')
     if (fail(m.error) || fail(r.error)) return
-    materials = m.data.map(row => ({
+    materials = (m.data || []).map(row => ({
         ...deep(row.data), id: row.id,
-        results: r.data.filter(x => x.material_id === row.id).map(x => ({
+        results: (r.data || []).filter(x => x.material_id === row.id).map(x => ({
             id: x.id, name: clean(x.name), score: x.score, total: x.total,
             email: x.student === currentUser.id ? currentUser.email : null,
             date: new Date(x.created_at).toLocaleDateString('kk-KZ')
@@ -1061,17 +1065,55 @@ logout = async () => {
     location.reload()
 }
 
-saveResult = async (score, total) => {
-    if (resultSaved) return
+checkAnswers = async () => {
+    if (submitted) return
+    if (!currentTest?.questions?.length) return showToast('⚠️ Бұл тестте сұрақтар жоқ')
+    if (answers.some(a => a < 0)) return showToast('⚠️ Барлық сұраққа жауап беріңіз')
+    submitted = true
+    const name = (currentUser?.name || 'Оқушы').slice(0, 80)
+    const { data, error } = await db.rpc('submit_material', {
+        material_id: currentTest.id, picks: answers, student_name: name
+    })
+    if (error) { submitted = false; return fail(error) }
+    const correct = data.correct || []
+    const score = data.score
+    const total = data.total
+    currentTest.questions.forEach((q, qi) => {
+        q.options.forEach((_, oi) => {
+            const el = document.getElementById(`opt-${qi}-${oi}`)
+            if (!el) return
+            if (oi === correct[qi]) el.className = OPT_BASE + ' bg-emerald-100 border-emerald-500 text-emerald-900 font-semibold'
+            else if (answers[qi] === oi) el.className = OPT_BASE + ' bg-red-100 border-red-400 text-red-800'
+            else el.className = OPT_BASE
+        })
+    })
+    const pct = total ? score / total : 0
+    const msg = pct === 1 ? '🎉 Керемет! Барлық жауап дұрыс!'
+              : pct >= 0.6 ? '👍 Жақсы нәтиже!'
+              : '📚 Қайта оқып, қайта шешіп көріңіз.'
+    const border = pct === 1 ? 'border-emerald-400' : pct >= 0.6 ? 'border-yellow-400' : 'border-red-300'
+    const rb = document.getElementById('result-box')
+    rb.innerHTML = `
+        <div class="bg-white border-2 ${border} rounded-3xl p-5 text-center shadow-sm">
+            <div class="text-3xl font-black">${score} / ${total}</div>
+            <div class="text-sm text-yellow-800 mt-1 font-medium">${msg}</div>
+            <div class="mt-3 text-emerald-600 font-bold text-sm"><i class="fa-solid fa-circle-check mr-1"></i>Нәтиже рейтингке қосылды</div>
+            <button onclick="backToInfo()" class="mt-4 w-full py-3 bg-yellow-400 text-yellow-950 rounded-2xl font-extrabold">Рейтингті көру</button>
+        </div>`
+    rb.classList.remove('hidden')
+    document.getElementById('check-btn').classList.add('hidden')
+    document.getElementById('reset-btn').classList.remove('hidden')
     resultSaved = true
-    const name = (val('result-name').trim() || currentUser.name).slice(0, 80)
-    const { error } = await db.from('material_results').insert({ material_id: currentTest.id, name, score, total })
-    if (error) { resultSaved = false; return fail(error) }
     await loadMaterials()
-    currentTest = materials.find(m => m.id === currentTest.id)
-    showToast('🏆 Нәтиже сақталды!')
-    backToInfo()
+    const fresh = materials.find(m => m.id === currentTest.id)
+    if (fresh) {
+        fresh.questions = currentTest.questions
+        currentTest = fresh
+    }
+    rb.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
+
+saveResult = async () => showToast('🏆 Нәтиже сақталды')
 
 deleteCurrent = async () => {
     if (!confirm('Бұл тестті өшіру керек пе?')) return
