@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="kk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Тесттер — Білім платформасы</title>
+<style>
+body{font:16px system-ui,sans-serif;background:#fefce8;color:#1f2937;max-width:640px;margin:auto;padding:16px}
+input,textarea,button{font:inherit;box-sizing:border-box;width:100%;padding:12px;margin:5px 0;border:1px solid #fde68a;border-radius:12px}
+button{background:#eab308;font-weight:700}
+.card{background:#fff;border-radius:16px;padding:14px;margin:12px 0}
+label{display:block;padding:6px 0}
+label input{width:auto;margin-right:8px}
+</style>
+</head>
+<body>
+<h1>📝 Тесттер</h1>
+<div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db = supabase.createClient('https://bandhiaoovntnehlzfcm.supabase.co', 'sb_publishable_lracPYq-SI3JJmRTTNpjkg_nj84fjtJ');
+const app = document.getElementById('app');
+let user, teacher;
+
+function el(tag, text, parent = app, props = {}) {
+  const e = Object.assign(document.createElement(tag), props);
+  if (text) e.textContent = text;
+  parent.append(e);
+  return e;
+}
+const button = (text, fn, parent) => el('button', text, parent, { type: 'button', onclick: fn });
+const fail = error => { if (error) alert(error.message); return !!error; };
+
+async function render() {
+  const { data } = await db.auth.getSession();
+  user = data.session?.user;
+  app.textContent = '';
+  if (!user) return login();
+  teacher = user.email.toLowerCase() === 'jaina083j@gmail.com';
+  el('p', user.email + (teacher ? ' — мұғалім' : ' — оқушы'));
+  button('Шығу', async () => { await db.auth.signOut(); render(); });
+  if (teacher) editor();
+  await list();
+}
+
+function login() {
+  const email = el('input', '', app, { type: 'email', placeholder: 'Email' });
+  const password = el('input', '', app, { type: 'password', placeholder: 'Құпиясөз (кемінде 6 таңба)' });
+  const creds = () => ({ email: email.value.trim(), password: password.value });
+  button('Кіру', async () => {
+    const { error } = await db.auth.signInWithPassword(creds());
+    if (!fail(error)) render();
+  });
+  button('Тіркелу', async () => {
+    const { data, error } = await db.auth.signUp(creds());
+    if (fail(error)) return;
+    if (data.session) render(); else alert('Поштаңызға келген хатты растаңыз');
+  });
+}
+
+function editor() {
+  const card = el('div', '', app, { className: 'card' });
+  el('h3', 'Жаңа тест', card);
+  const title = el('input', '', card, { placeholder: 'Тест атауы' });
+  const box = el('div', '', card);
+  const items = [];
+  const add = () => {
+    const d = el('div', '', box, { className: 'card' });
+    const q = el('input', '', d, { placeholder: 'Сұрақ ' + (items.length + 1) });
+    const o = el('textarea', '', d, { rows: 4, placeholder: 'Жауап нұсқалары, әрқайсысы жаңа жолда' });
+    const a = el('input', '', d, { type: 'number', min: 1, placeholder: 'Дұрыс жауаптың нөмірі' });
+    items.push({ q, o, a });
+  };
+  add();
+  button('+ Сұрақ қосу', add, card);
+  button('Тестті сақтау', async () => {
+    const questions = items.map(i => ({ q: i.q.value.trim(), o: i.o.value.split('\n').map(s => s.trim()).filter(Boolean) }));
+    const answers = items.map(i => Number(i.a.value) - 1);
+    const bad = !title.value.trim() || questions.some((x, n) => !x.q || x.o.length < 2 || !Number.isInteger(answers[n]) || answers[n] < 0 || answers[n] >= x.o.length);
+    if (bad) return alert('Барлық өрісті дұрыс толтырыңыз');
+    const { data, error } = await db.from('tests').insert({ title: title.value.trim(), questions }).select().single();
+    if (fail(error)) return;
+    const key = await db.from('test_keys').insert({ test_id: data.id, answers });
+    if (fail(key.error)) return;
+    render();
+  }, card);
+}
+
+async function list() {
+  const tests = await db.from('tests').select('*').order('created_at', { ascending: false });
+  const results = await db.from('results').select('*');
+  if (fail(tests.error) || fail(results.error)) return;
+  if (!tests.data.length) el('p', 'Әзірге тест жоқ');
+  for (const t of tests.data) {
+    const card = el('div', '', app, { className: 'card' });
+    el('h3', t.title, card);
+    const mine = results.data.filter(r => r.test_id === t.id);
+    if (teacher) {
+      mine.forEach(r => el('p', r.email + ': ' + r.score + '/' + r.total, card));
+      button('Өшіру', async () => {
+        if (!confirm('Тест өшірілсін бе?')) return;
+        const { error } = await db.from('tests').delete().eq('id', t.id);
+        if (!fail(error)) render();
+      }, card);
+    } else if (mine.length) {
+      el('p', 'Нәтижеңіз: ' + mine[0].score + '/' + mine[0].total, card);
+    } else {
+      button('Тестті бастау', () => take(t), card);
+    }
+  }
+}
+
+function take(t) {
+  app.textContent = '';
+  el('h2', t.title);
+  t.questions.forEach((q, n) => {
+    const card = el('div', '', app, { className: 'card' });
+    el('b', q.q, card);
+    q.o.forEach((option, i) => {
+      const label = el('label', '', card);
+      el('input', '', label, { type: 'radio', name: 'q' + n, value: i });
+      label.append(option);
+    });
+  });
+  button('Жіберу', async () => {
+    const picks = t.questions.map((q, n) => Number(document.querySelector('[name=q' + n + ']:checked')?.value ?? -1));
+    if (picks.includes(-1)) return alert('Барлық сұраққа жауап беріңіз');
+    const { data, error } = await db.rpc('submit_test', { tid: t.id, picks });
+    if (fail(error)) return;
+    alert('Нәтиже: ' + data);
+    render();
+  });
+  button('Артқа', render);
+}
+render();
+</script>
+</body>
+</html>
